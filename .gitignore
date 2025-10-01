@@ -1,0 +1,6 @@
+# Ignora i file Excel
+*.xls
+*.xlsx
+*.xlsm
+*.xltx
+*.xltm

@@ -652,7 +652,7 @@ class DataFrameTools:
             return False
 
     @staticmethod
-    def clean_data(data: pd.DataFrame) -> pd.DataFrame:
+    def clean_data(data: str) -> pd.DataFrame:
         """
         Legge i dati dalla clipboard, rimuove le righe di separazione e le colonne vuote,
         e gestisce le intestazioni duplicate.
@@ -818,7 +818,7 @@ class DataFrameTools:
                             col3: str, 
                             col4: str,
                             col5: str,
-                            new_column_name: str = 'Check',
+                            new_column_name: str = 'conc_RE',
                             separator: str = '_') -> pd.DataFrame:
         """
         Aggiunge una nuova colonna che concatena i valori di 4 colonne specificate usando un separatore
@@ -829,7 +829,7 @@ class DataFrameTools:
             col2: Nome della seconda colonna -> Valore Liv. Superiore
             col3: Nome della terza colonna -> Valore Liv. Superiore_1
             col4: Nome della quarta colonna -> colonna contenente la lunghezza della FL
-            new_column_name: Nome della nuova colonna da creare (default: 'Check')
+            new_column_name: Nome della nuova colonna da creare (default: 'conc_RE')
             separator: Carattere/i da usare come separatore (default: '_')
                 
         Returns:
@@ -868,7 +868,7 @@ class DataFrameTools:
                             col2: str, 
                             col3: str, 
                             col4: str,
-                            new_column_name: str = 'Check',
+                            new_column_name: str = 'conc_RE',
                             separator: str = '_') -> pd.DataFrame:
         """
         Aggiunge una nuova colonna che concatena i valori di 4 colonne specificate usando un separatore
@@ -879,8 +879,8 @@ class DataFrameTools:
             col2: Nome della seconda colonna -> Valore Liv. Superiore
             col3: Nome della terza colonna -> Valore Liv. Superiore_1
             col4: Nome della quarta colonna -> colonna contenente la lunghezza della FL
-            new_column_name: Nome della nuova colonna da creare (default: 'Check')
-            separator: Carattere/i da usare come separatore (default: '_')
+            new_column_name: Nome della nuova colonna da creare (default: 'conc_RE')
+            separator: Carattere/i da usare come separatore (default: '-')
                 
         Returns:
             DataFrame con la nuova colonna contenente i valori concatenati

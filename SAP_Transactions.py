@@ -592,6 +592,9 @@ class SAPDataExtractor:
                 print("Nessun dato trovato nella clipboard")
                 # Eventuali azioni di fallback
             # Leggo il contenuto della clipboard
+            self.session.findById("wnd[0]/tbar[0]/okcd").text = "/n"
+            self.session.findById("wnd[0]").sendVKey(0)
+
             return self.clipboard_data()
             
         except Exception as e:

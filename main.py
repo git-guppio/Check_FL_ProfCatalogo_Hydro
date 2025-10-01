@@ -10,6 +10,7 @@ import pandas as pd
 import SAP_Connection
 import SAP_Transactions
 import DF_Tools
+import re
 
 class SAPVerifierGUI(QMainWindow):
     def __init__(self):
@@ -134,14 +135,23 @@ class SAPVerifierGUI(QMainWindow):
             self.select_btn.setEnabled(True)
             return
         
-        # Qui implementerai la logica di verifica nei prossimi passi
-        self.log_message("STEP 3: Verifica codici SAP...", "info")
+        # Salva il dataframe risultante in un file Excel
+        output_file = os.path.splitext(self.file_path)[0] + "_modificato.xlsx"
+        try:
+            self.df.to_excel(output_file, index=False)
+            self.log_message(f"Risultati salvati in: {output_file}", "success")
+        except Exception as e:
+            self.log_message(f"Errore nel salvataggio del file Excel: {str(e)}", "error")
+            return
+        
+        # Qui implementerai la logica per estrazione dati aggiornati da SAP
+        self.log_message("STEP 3: Estraggo tabella SAP ZPM4R_GL_T_FL...", "info")
         try:
             with SAP_Connection.SAPGuiConnection() as sap:
                 if sap.is_connected():
                     session = sap.get_session()
                     if session:
-                        self.log_message("Estrazione dati tabella ZPMR_CTRL_ASS", 'info')
+                        self.log_message("Estrazione dati tabella ZPM4R_GL_T_FL", 'info')
                         extractor = SAP_Transactions.SAPDataExtractor(session)
                         string_ZPM4R_GL_T_FL = extractor.extract_ZPM4R_GL_T_FL("L")
                         # Pulisce i nomi delle colonne
@@ -162,14 +172,241 @@ class SAPVerifierGUI(QMainWindow):
                     return
         except Exception as e:
             self.log_message(f"Estrazione dati SAP: Errore: {str(e)}", 'error')
-            return         
-            df_ZPM4R_GL_T_FL = SAP_Transactions.get_ZPM4R_GL_T_FL()
+            return
+        
+        # Qui implementerai la logica di verifica nei prossimi passi
+        self.log_message("STEP 4: Verifico Espressioni regolari...", "info")
+        df_ZPM4R_GL_T_FL = self.verifica_espressioni_regolari(df_ZPM4R_GL_T_FL)
 
+        # Salva il dataframe risultante in un file Excel
+        # Estrae solo il percorso della directory dal file csv selezionato
+        directory = os.path.dirname(self.file_path)
+
+        # Crea il nuovo percorso completo con il nome fisso
+        output_file = os.path.join(directory, "ZPM4R_GL_T_FL_verificato.xlsx")
+        try:
+            df_ZPM4R_GL_T_FL.to_excel(output_file, index=False)
+            self.log_message(f"Risultati salvati in: {output_file}", "success")
+        except Exception as e:
+            self.log_message(f"Errore nel salvataggio del file Excel: {str(e)}", "error")
+            return
+
+        # Placeholder per la logica di verifica
+        self.log_message("Verifica completata con successo", "success")
+        
+        # Placeholder per la logica di verifica
         self.log_message("Processo completato!", "success")
         
         # Riabilita i bottoni
         self.verify_btn.setEnabled(True)
         self.select_btn.setEnabled(True)
+
+    def verifica_espressioni_regolari(self, df_ZPM4R_GL_T_FL):
+        """
+        Verifica le stringhe contro un insieme di espressioni regolari raggruppate per lunghezza,
+        con priorità ai pattern più specifici e rilevamento di ambiguità.
+        
+        FUNZIONAMENTO:
+        --------------
+        La funzione confronta ogni stringa in df_ZPM4R_GL_T_FL['conc_RE'] con le espressioni 
+        regolari in self.df['conc_RE'], ottimizzando il processo attraverso:
+        
+        1. RAGGRUPPAMENTO PER LUNGHEZZA:
+        - Confronta solo stringhe e pattern con la stessa lunghezza (self.df['lunghezza'] 
+            vs df_ZPM4R_GL_T_FL['Liv.Sede'])
+        - Riduce drasticamente il numero di confronti necessari
+        
+        2. ORDINAMENTO PER SPECIFICITÀ:
+        - Calcola la specificità di ogni pattern contando le occorrenze di '[A-Z0-9]'
+        - Pattern con meno wildcard sono più specifici (es: "14_39[A-Z0-9]_U0_5" ha 
+            specificità 1, mentre "14_39[A-Z0-9]_U[A-Z0-9]_5" ha specificità 2)
+        - Ordina i pattern in ordine crescente di specificità (più specifici prima)
+        
+        3. MATCHING CON PRIORITÀ:
+        - Testa i pattern dal più specifico al meno specifico
+        - Al primo match, raccoglie SOLO i pattern con la stessa specificità
+        - Si ferma quando incontra pattern con specificità diversa (maggiore)
+        - Questo evita che pattern generici facciano match su stringhe che dovrebbero
+            corrispondere a pattern più specifici
+        
+        4. RILEVAMENTO AMBIGUITÀ:
+        - Se più pattern DELLA STESSA SPECIFICITÀ fanno match sulla stessa stringa,
+            viene segnalato come errore (ERRORE_MULTIPLO)
+        - Questo indica un problema nella configurazione dei pattern che necessita 
+            correzione manuale
+        - Se pattern di specificità diverse fanno match, viene usato solo il più specifico
+        
+        LOGICA DI VALUTAZIONE:
+        ---------------------
+        Per ogni stringa vengono prodotti tre possibili risultati:
+        
+        - result = True: 
+            Esattamente UN pattern ha fatto match. La stringa è valida.
+            valoreAtteso contiene il valore di Prof.Catalogo associato al pattern
+        
+        - result = 'ERRORE_MULTIPLO': 
+            Più pattern della STESSA specificità hanno fatto match. Ambiguità nei dati.
+            valoreAtteso contiene un messaggio descrittivo dell'errore
+        
+        - result = False: 
+            Nessun pattern ha fatto match. La stringa non è riconosciuta.
+            valoreAtteso rimane None
+        
+        ESEMPIO:
+        --------
+        Pattern ordinati per specificità (lunghezza 5):
+            1. "14_391_U0_5"              (specificità 0 - pattern esatto)
+            2. "14_39[A-Z0-9]_U0_5"       (specificità 1 - 1 wildcard)
+            3. "14_39[A-Z0-9]_U[A-Z0-9]_5" (specificità 2 - 2 wildcard)
+        
+        Test stringa "14_391_U0_5":
+            → Match con pattern #1 (spec. 0)
+            → Non controlla #2 e #3 (specificità maggiore)
+            → result = True, valoreAtteso = Prof.Catalogo del pattern #1
+        
+        Test stringa "14_392_U0_5":
+            → No match con #1
+            → Match con pattern #2 (spec. 1)
+            → Non controlla #3 (specificità maggiore)
+            → result = True, valoreAtteso = Prof.Catalogo del pattern #2
+        
+        Test stringa "14_393_UA_5":
+            → No match con #1 e #2
+            → Match con pattern #3 (spec. 2)
+            → result = True, valoreAtteso = Prof.Catalogo del pattern #3
+        
+        Args:
+            df_ZPM4R_GL_T_FL (pd.DataFrame): DataFrame contenente le stringhe da verificare.
+                Deve contenere le colonne:
+                - 'conc_RE': stringhe da verificare
+                - 'Liv.Sede': lunghezza (usata per il raggruppamento)
+        
+        Returns:
+            pd.DataFrame: Il DataFrame di input con due nuove colonne:
+                - 'result': True | False | 'ERRORE_MULTIPLO'
+                - 'valoreAtteso': valore di Prof.Catalogo o messaggio di errore
+        
+        Note:
+            - self.df deve contenere le colonne: 'conc_RE', 'Prof.Catalogo', 'lunghezza'
+            - I valori nulli nelle colonne 'Liv.Sede' e 'lunghezza' vengono ignorati
+            - Pattern regex non validi vengono segnalati nel log ma non interrompono l'esecuzione
+        """
+        try:
+            
+            # Pulisci i dati
+            self.df['lunghezza'] = pd.to_numeric(
+                self.df['lunghezza'].astype(str).str.strip(), 
+                errors='coerce'
+            )
+            
+            df_ZPM4R_GL_T_FL['Liv.Sede'] = pd.to_numeric(
+                df_ZPM4R_GL_T_FL['Liv.Sede'].astype(str).str.strip(), 
+                errors='coerce'
+            )
+            
+            # Inizializza le nuove colonne
+            df_ZPM4R_GL_T_FL['result'] = None
+            df_ZPM4R_GL_T_FL['valoreAtteso'] = None
+            
+            # Raggruppa le regex per lunghezza e ordina per specificità
+            regex_per_lunghezza = {}
+            for lungh in self.df['lunghezza'].unique():
+                if pd.notna(lungh):
+                    mask = self.df['lunghezza'] == lungh
+                    df_temp = self.df[mask][['conc_RE', 'Prof.Catalogo']].dropna(subset=['conc_RE']).copy()
+                    
+                    # Calcola specificità
+                    df_temp['specificita'] = df_temp['conc_RE'].str.count(r'\[A-Z0-9\]')
+                    
+                    # Ordina per specificità (più specifici prima)
+                    df_temp = df_temp.sort_values('specificita', ascending=True)
+                    
+                    regex_per_lunghezza[lungh] = df_temp
+            
+            # Contatori per statistiche
+            successi = 0
+            errori_multipli = 0
+            fallimenti = 0
+            
+            # Itera attraverso le lunghezze uniche
+            for lunghezza in df_ZPM4R_GL_T_FL['Liv.Sede'].unique():
+                if pd.notna(lunghezza) and lunghezza in regex_per_lunghezza:
+                    
+                    mask_target = df_ZPM4R_GL_T_FL['Liv.Sede'] == lunghezza
+                    regex_df = regex_per_lunghezza[lunghezza]
+                    
+                    for idx in df_ZPM4R_GL_T_FL[mask_target].index:
+                        stringa_da_verificare = df_ZPM4R_GL_T_FL.loc[idx, 'conc_RE']
+                        
+                        if pd.isna(stringa_da_verificare) or str(stringa_da_verificare).strip() == '':
+                            continue
+                        
+                        # Lista per raccogliere le corrispondenze
+                        match_trovati = []
+                        specificita_match = None
+                        
+                        # Testa contro tutte le regex di questa lunghezza
+                        for _, regex_row in regex_df.iterrows():
+                            pattern = regex_row['conc_RE']
+                            
+                            if pd.isna(pattern) or str(pattern).strip() == '':
+                                continue
+                            
+                            try:
+                                if re.fullmatch(pattern, str(stringa_da_verificare)):
+                                    current_specificita = regex_row['specificita']
+                                    
+                                    # Se è il primo match, salvalo
+                                    if specificita_match is None:
+                                        specificita_match = current_specificita
+                                    
+                                    # ✅ Aggiungi solo se ha la STESSA specificità del primo match
+                                    if current_specificita == specificita_match:
+                                        match_trovati.append({
+                                            'pattern': pattern,
+                                            'prof_catalogo': regex_row['Prof.Catalogo'],
+                                            'specificita': current_specificita
+                                        })
+                                    else:
+                                        # Abbiamo trovato un match con specificità diversa
+                                        # Dato che sono ordinati, possiamo uscire
+                                        break
+                                        
+                            except re.error as e:
+                                self.log_message(f"⚠ Pattern regex non valido: '{pattern}' - {str(e)}", "warning")
+                                continue
+                        
+                        # Valuta il risultato
+                        if len(match_trovati) == 1:
+                            # Successo: esattamente una corrispondenza
+                            df_ZPM4R_GL_T_FL.loc[idx, 'result'] = True
+                            df_ZPM4R_GL_T_FL.loc[idx, 'valoreAtteso'] = match_trovati[0]['prof_catalogo']
+                            successi += 1
+                        elif len(match_trovati) > 1:
+                            # Errore: multiple corrispondenze DELLA STESSA SPECIFICITÀ
+                            df_ZPM4R_GL_T_FL.loc[idx, 'result'] = 'ERRORE_MULTIPLO'
+                            patterns_list = [m['pattern'] for m in match_trovati]
+                            df_ZPM4R_GL_T_FL.loc[idx, 'valoreAtteso'] = f"Trovate {len(match_trovati)} corrispondenze con specificità {specificita_match}"
+                            errori_multipli += 1
+                            self.log_message(f"⚠ Errore: stringa '{stringa_da_verificare}' corrisponde a {len(match_trovati)} pattern della stessa specificità:", "warning")
+                            for p in patterns_list:
+                                self.log_message(f"    - {p}", "warning")
+                        else:
+                            # Fallimento: nessuna corrispondenza
+                            df_ZPM4R_GL_T_FL.loc[idx, 'result'] = False
+                            fallimenti += 1
+            
+            # Log dei risultati
+            self.log_message("✓ Verifica completata", "success")
+            self.log_message(f"  - Successi: {successi}", "info")
+            self.log_message(f"  - Errori multipli: {errori_multipli}", "error" if errori_multipli > 0 else "info")
+            self.log_message(f"  - Fallimenti: {fallimenti}", "warning" if fallimenti > 0 else "info")
+            
+            return df_ZPM4R_GL_T_FL
+            
+        except Exception as e:
+            self.log_message(f"✗ ERRORE durante la verifica regex: {str(e)}", "error")
+            return df_ZPM4R_GL_T_FL
     
     def load_csv(self):
         """Carica il file CSV in un DataFrame"""
@@ -261,13 +498,13 @@ class SAPVerifierGUI(QMainWindow):
                 lungh = row['lunghezza']
                 
                 if lungh == 6:
-                    return f"{row['liv_6_RE']}-{row['liv_5_RE']}-{row['liv_4_RE']}-{lungh}"
+                    return f"{row['liv_6_RE']}_{row['liv_5_RE']}_{row['liv_4_RE']}_{lungh}"
                 elif lungh == 5:
-                    return f"{row['liv_5_RE']}-{row['liv_4_RE']}-{row['liv_3_RE']}-{lungh}"
+                    return f"{row['liv_5_RE']}_{row['liv_4_RE']}_{row['liv_3_RE']}_{lungh}"
                 elif lungh == 4:
-                    return f"{row['liv_4_RE']}-{row['liv_3_RE']}-{lungh}"
+                    return f"{row['liv_4_RE']}_{row['liv_3_RE']}_{lungh}"
                 elif lungh == 3:
-                    return f"{row['liv_3_RE']}-{lungh}"
+                    return f"{row['liv_3_RE']}_{lungh}"
                 else:
                     return None
 
